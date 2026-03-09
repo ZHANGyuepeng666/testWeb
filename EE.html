@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>小鸟零食大冒险 - 手机版</title>
+    <style>
+        body { 
+            margin: 0; 
+            overflow: hidden; 
+            background: #222; 
+            font-family: 'Arial', sans-serif; 
+            /* 防止手机端长按弹出菜单和选择文字 */
+            -webkit-user-select: none;
+            touch-action: manipulation;
+        }
+        canvas { 
+            display: block; 
+            background: #70c5ce; 
+        }
+        #msg { 
+            position: absolute; 
+            top: 50%; left: 50%; 
+            transform: translate(-50%, -50%);
+            color: white; 
+            text-align: center; 
+            pointer-events: none; 
+            text-shadow: 2px 2px #000;
+            width: 80%;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="msg"><h1>点击开始</h1><p>吃到零食获得高分！</p></div>
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const msg = document.getElementById('msg');
+
+// --- 适配手机全屏 ---
+function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    // 根据屏幕宽度调整一些比例常数
+    pipes.width = canvas.width * 0.15; // 水管占宽度的 15%
+    pipes.speed = canvas.width * 0.006; // 根据宽度调整速度
+}
+window.addEventListener('resize', resize);
+
+let frames = 0;
+let score = 0;
+let gameActive = false;
+let shakeTime = 0;
+let floatingTexts = [];
+
+const snackTypes = [
+    { icon: '🍟', pts: 5 }, { icon: '🍙', pts: 3 },
+    { icon: '🍔', pts: 8 }, { icon: '🍕', pts: 8 },
+    { icon: '🍎', pts: 2 }, { icon: '🍓', pts: 3 }
+];
+
+const bird = {
+    x: 60, y: 0, w: 34, h: 24,
+    gravity: 0.12, velocity: 0, jump: 4.0, rotation: 0,
+    draw() {
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        this.rotation = Math.min(Math.PI/4, Math.max(-Math.PI/4, this.velocity * 0.1));
+        ctx.rotate(this.rotation);
+
+        let grad = ctx.createLinearGradient(0, 0, 0, this.h);
+        grad.addColorStop(0, "#FFD700");
+        grad.addColorStop(1, "#FFA500");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.roundRect(-this.w/2, -this.h/2, this.w, this.h, 10);
+        ctx.fill();
+        ctx.strokeStyle = "#000";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = "white"; ctx.beginPath(); ctx.arc(8, -4, 5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "black"; ctx.beginPath(); ctx.arc(10, -4, 2, 0, Math.PI * 2); ctx.fill();
+
+        ctx.fillStyle = "#FFF"; ctx.beginPath();
+        let wingMove = Math.sin(frames * 0.2) * 5;
+        ctx.ellipse(-8, 2, 8, 5 + wingMove/2, 0, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+        ctx.restore();
+    },
+    update() {
+        if (!gameActive) return;
+        this.velocity += this.gravity;
+        this.y += this.velocity;
+        if (this.y + this.h/2 >= canvas.height || this.y - this.h/2 <= 0) gameOver();
+    }
+};
+
+const pipes = {
+    position: [], items: [],
+    gap: 180, width: 60, speed: 2.5,
+    draw() {
+        this.position.forEach(p => {
+            ctx.fillStyle = "#2e8b57";
+            ctx.fillRect(p.x, 0, this.width, p.y);
+            ctx.strokeRect(p.x, 0, this.width, p.y);
+            ctx.fillRect(p.x, p.y + this.gap, this.width, canvas.height);
+            ctx.strokeRect(p.x, p.y + this.gap, this.width, canvas.height);
+        });
+        ctx.font = "28px Arial";
+        this.items.forEach(s => ctx.fillText(s.icon, s.x, s.y));
+    },
+    update() {
+        if (!gameActive) return;
+        if (frames % 100 === 0) {
+            let pipeY = Math.random() * (canvas.height - this.gap - 100) + 50;
+            this.position.push({ x: canvas.width, y: pipeY });
+            if (Math.random() < 0.7) {
+                let config = snackTypes[Math.floor(Math.random() * snackTypes.length)];
+                this.items.push({ ...config, x: canvas.width + 10, y: pipeY + this.gap/2 + 10 });
+            }
+        }
+        this.position.forEach((p, i) => {
+            p.x -= this.speed;
+            if (bird.x + bird.w/2 > p.x && bird.x - bird.w/2 < p.x + this.width) {
+                if (bird.y - bird.h/2 < p.y || bird.y + bird.h/2 > p.y + this.gap) gameOver();
+            }
+            if (p.x + this.width < bird.x && !p.scored) {
+                score++; p.scored = true;
+                playNote(440, "sine", 0.05);
+            }
+            if (p.x + this.width < 0) this.position.shift();
+        });
+        this.items.forEach((s, i) => {
+            s.x -= this.speed;
+            let dx = bird.x - (s.x + 14);
+            let dy = bird.y - (s.y - 14);
+            if (Math.sqrt(dx*dx + dy*dy) < 35) {
+                score += s.pts;
+                floatingTexts.push({ x: bird.x, y: bird.y, txt: `+${s.pts}`, alpha: 1 });
+                playNote(880, "sine", 0.05);
+                this.items.splice(i, 1);
+            }
+            if (s.x < -40) this.items.splice(i, 1);
+        });
+    }
+};
+
+// 4. 背景滚动优化
+const bg = {
+    x: 0,
+    draw() {
+        this.x -= 0.5;
+        if (this.x <= -canvas.width) this.x = 0;
+        ctx.fillStyle = "white";
+        // 动态生成几个云朵
+        for(let i=0; i<3; i++) {
+            let cx = this.x + (i * canvas.width/2);
+            ctx.beginPath();
+            ctx.arc(cx, 100, 20, 0, Math.PI*2);
+            ctx.arc(cx+20, 90, 25, 0, Math.PI*2);
+            ctx.arc(cx+40, 100, 20, 0, Math.PI*2);
+            ctx.fill();
+            // 补一块第二屏的，防止断层
+            ctx.beginPath();
+            ctx.arc(cx + canvas.width, 100, 20, 0, Math.PI*2);
+            ctx.arc(cx + canvas.width + 20, 90, 25, 0, Math.PI*2);
+            ctx.arc(cx + canvas.width + 40, 100, 20, 0, Math.PI*2);
+            ctx.fill();
+        }
+    }
+};
+
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function playNote(freq, type, duration) {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+    gain.gain.setValueAtTime(0.05, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(); osc.stop(audioCtx.currentTime + duration);
+}
+
+function gameOver() {
+    if (!gameActive) return;
+    gameActive = false;
+    shakeTime = 10;
+    playNote(150, "sawtooth", 0.2);
+    msg.style.display = "block";
+    msg.innerHTML = `<h1 style="font-size:40px">哎呀！</h1><p style="font-size:20px">得分: ${score}</p><p>点击重玩</p>`;
+}
+
+function resetGame() {
+    resize();
+    bird.y = canvas.height / 2;
+    bird.velocity = 0;
+    pipes.position = []; pipes.items = [];
+    floatingTexts = []; score = 0; frames = 0;
+    gameActive = true;
+    msg.style.display = "none";
+}
+
+function loop() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.save();
+    if (shakeTime > 0) {
+        ctx.translate(Math.random()*8-4, Math.random()*8-4);
+        shakeTime--;
+    }
+    bg.draw();
+    pipes.update(); pipes.draw();
+    bird.update(); bird.draw();
+
+    floatingTexts.forEach((f, i) => {
+        ctx.fillStyle = `rgba(255, 255, 255, ${f.alpha})`;
+        ctx.font = "bold 24px Arial";
+        ctx.fillText(f.txt, f.x, f.y);
+        f.y -= 1.5; f.alpha -= 0.02;
+        if (f.alpha <= 0) floatingTexts.splice(i, 1);
+    });
+
+    ctx.fillStyle = "white"; ctx.font = "bold 40px Arial";
+    ctx.textAlign = "center";
+    ctx.fillText(score, canvas.width/2, 60);
+
+    ctx.restore();
+    frames++;
+    requestAnimationFrame(loop);
+}
+
+// 事件监听（同时支持手机触摸和电脑点击）
+const handleInput = (e) => {
+    e.preventDefault();
+    if (!gameActive) resetGame();
+    else { 
+        bird.velocity = -bird.jump; 
+        playNote(600, "triangle", 0.08); 
+    }
+};
+
+window.addEventListener('touchstart', handleInput, { passive: false });
+window.addEventListener('mousedown', handleInput);
+window.addEventListener('keydown', (e) => { if(e.code === 'Space') handleInput(e); });
+
+resize();
+loop();
+</script>
+</body>
+</html>
